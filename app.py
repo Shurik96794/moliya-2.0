@@ -1,4 +1,6 @@
 import os,hmac
+from collections import defaultdict
+from zoneinfo import ZoneInfo
 from datetime import date,datetime
 from decimal import Decimal,InvalidOperation
 from urllib.parse import quote
@@ -8,6 +10,23 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine,String,Integer,ForeignKey,Date,select
 from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,Session
+
+def local_today():
+    return datetime.now(ZoneInfo("Asia/Tashkent")).date()
+
+
+ENTRY_LABELS = {
+    "income": "Daromad",
+    "expense": "Xarajat",
+    "transfer": "Hamyonlararo o‘tkazma",
+    "borrow": "Qarz olindi",
+    "lend": "Qarz berildi",
+    "repaid_in": "Qarz qaytarib olindi",
+    "repaid_out": "Qarz qaytarildi",
+}
+CASH_IN_KINDS = ("income", "borrow", "repaid_in")
+CASH_OUT_KINDS = ("expense", "lend", "repaid_out")
+
 
 secret=os.getenv("SESSION_SECRET","")
 password=os.getenv("ADMIN_PASSWORD","")
@@ -32,7 +51,7 @@ class Entry(Base):
     amount:Mapped[int]=mapped_column(Integer)
     category:Mapped[str]=mapped_column(String(80),default="Boshqa")
     note:Mapped[str]=mapped_column(String(300),default="")
-    day:Mapped[date]=mapped_column(Date,default=date.today)
+    day:Mapped[date]=mapped_column(Date,default=local_today)
 class Loan(Base):
     __tablename__="loans"
     id:Mapped[int]=mapped_column(primary_key=True)
@@ -63,14 +82,14 @@ def amount(x):
 def go(path="/",notice=""):
     return RedirectResponse(path+("?notice="+quote(notice) if notice else ""),status_code=303)
 def auth(r):return r.session.get("user")==username
-def render(r,page,**data):return tpl.TemplateResponse(r,"index.html",dict(page=page,auth=auth(r),notice=r.query_params.get("notice"),today=date.today(),**data))
+def render(r,page,**data):return tpl.TemplateResponse(r,"index.html",dict(page=page,auth=auth(r),notice=r.query_params.get("notice"),today=local_today(),entry_labels=ENTRY_LABELS,**data))
 def state(s):
     ws=s.scalars(select(Wallet).order_by(Wallet.id)).all()
     es=s.scalars(select(Entry).order_by(Entry.id.desc())).all()
     bal={w.id:w.opening for w in ws}
     for e in es:
-        if e.kind in ("income","borrow","repaid_in"):bal[e.wallet_id]+=e.amount
-        elif e.kind in ("expense","lend","repaid_out"):bal[e.wallet_id]-=e.amount
+        if e.kind in CASH_IN_KINDS:bal[e.wallet_id]+=e.amount
+        elif e.kind in CASH_OUT_KINDS:bal[e.wallet_id]-=e.amount
         elif e.kind=="transfer":
             bal[e.wallet_id]-=e.amount;bal[e.other_id]+=e.amount
     return ws,es,bal
@@ -93,10 +112,69 @@ def dashboard(r:Request):
         rec=sum(x.total-x.repaid for x in loans if x.direction=="receivable" and x.currency=="UZS")
         due=sum(x.total-x.repaid for x in loans if x.direction=="payable" and x.currency=="UZS")
         wm={w.id:w for w in ws}
-        month=date.today().strftime("%Y-%m")
+        month=local_today().strftime("%Y-%m")
         inc=sum(e.amount for e in es if e.kind=="income" and e.day.strftime("%Y-%m")==month and wm[e.wallet_id].currency=="UZS")
         exp=sum(e.amount for e in es if e.kind=="expense" and e.day.strftime("%Y-%m")==month and wm[e.wallet_id].currency=="UZS")
         return render(r,"dashboard",cash=cash,asset=asset,rec=rec,due=due,net=cash+asset+rec-due,inc=inc,exp=exp,entries=es[:15],walletmap=wm)
+@app.get("/monthly")
+def monthly_report(r: Request, month: str = ""):
+    if not auth(r):
+        return go("/login")
+
+    current_month = local_today().replace(day=1)
+    if month:
+        try:
+            start = date.fromisoformat(f"{month}-01")
+            if start.isoformat()[:7] != month:
+                raise ValueError()
+        except ValueError:
+            return go("/monthly", "Oyni YYYY-MM shaklida tanlang")
+    else:
+        start = current_month
+
+    with Session(engine) as session:
+        wallets = session.scalars(select(Wallet).order_by(Wallet.id)).all()
+        walletmap = {wallet.id: wallet for wallet in wallets}
+        totals = {
+            currency: dict.fromkeys(ENTRY_LABELS, 0)
+            for currency in sorted({wallet.currency for wallet in wallets})
+        }
+        category_totals = defaultdict(int)
+        year, month_number = start.year, start.month
+        query = select(Entry).where(Entry.day >= start)
+        if start != date(9999, 12, 1):
+            end = date(year + month_number // 12, month_number % 12 + 1, 1)
+            query = query.where(Entry.day < end)
+        entries = session.scalars(
+            query.order_by(Entry.day.desc(), Entry.id.desc())
+        ).all()
+        for entry in entries:
+            currency = walletmap[entry.wallet_id].currency
+            totals[currency][entry.kind] += entry.amount
+            if entry.kind == "expense":
+                category = entry.category.strip() or "Boshqa"
+                category_totals[currency, category] += entry.amount
+
+        summaries = {}
+        for currency, kinds in totals.items():
+            cash_in = sum(kinds[kind] for kind in CASH_IN_KINDS)
+            cash_out = sum(kinds[kind] for kind in CASH_OUT_KINDS)
+            summaries[currency] = {
+                "income": kinds["income"],
+                "expense": kinds["expense"],
+                "cash_in": cash_in,
+                "cash_out": cash_out,
+                "net": cash_in - cash_out,
+            }
+        categories = sorted(
+            category_totals.items(), key=lambda item: (item[0][0], -item[1], item[0][1])
+        )
+        return render(
+            r, "monthly", month=start.isoformat()[:7], summaries=summaries,
+            categories=categories, entries=entries, walletmap=walletmap,
+        )
+
+
 @app.get("/wallets")
 def wallet_page(r:Request):
     if not auth(r):return go("/login")

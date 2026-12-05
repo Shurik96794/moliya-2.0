@@ -1,0 +1,73 @@
+<section class="panel">
+  <form class="report-form" method="get" action="/monthly">
+    <label>Hisobot oyi <input type="month" name="month" value="{{ month }}" required></label>
+    <button>Ko‘rish</button>
+    <a href="/entries">Tranzaksiya kiritish</a>
+  </form>
+</section>
+
+{% for currency, summary in summaries.items() %}
+<section aria-label="{{ currency }} bo‘yicha hisobot">
+  <h2>{{ currency }}</h2>
+  <div class="cards">
+    {% for title, value, cl in [
+      ('Daromad', summary.income, 'green'),
+      ('Xarajat', summary.expense, 'red'),
+      ('Jami kirim', summary.cash_in, 'green'),
+      ('Jami chiqim', summary.cash_out, 'red'),
+      ('Sof pul oqimi', summary.net, 'red' if summary.net < 0 else 'green')
+    ] %}
+    <div class="card">
+      <div class="muted">{{ title }}</div>
+      <div class="value {{ cl }}">{{ value|money }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
+<p>Hisobotni boshlash uchun <a href="/wallets"><u>hamyon yarating</u></a>.</p>
+{% endfor %}
+{% if summaries %}
+<p class="muted">Qarz operatsiyalari jami kirim yoki chiqimga kiradi. Hamyonlararo o‘tkazmalar faqat operatsiyalar ro‘yxatida ko‘rsatiladi.</p>
+{% endif %}
+
+{% if categories %}
+<section class="panel">
+  <h2>Toifalar bo‘yicha xarajatlar</h2>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Toifa</th><th>Valyuta</th><th>Summa</th></tr></thead>
+      <tbody>
+        {% for (currency, category), total in categories %}
+        <tr><td>{{ category }}</td><td>{{ currency }}</td><td>{{ total|money }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Oy operatsiyalari</h2>
+  {% if entries %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Sana</th><th>Turi</th><th>Hamyon</th><th>Toifa</th><th>Izoh</th><th>Summa</th></tr></thead>
+      <tbody>
+        {% for entry in entries %}
+        <tr>
+          <td>{{ entry.day.strftime('%d.%m.%Y') }}</td>
+          <td>{{ entry_labels[entry.kind] }}</td>
+          <td>{{ walletmap[entry.wallet_id].name }}{% if entry.other_id is not none %} → {{ walletmap[entry.other_id].name }}{% endif %}</td>
+          <td>{{ entry.category }}</td>
+          <td>{{ entry.note or '—' }}</td>
+          <td>{{ entry.amount|money }} {{ walletmap[entry.wallet_id].currency }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Tanlangan oyda operatsiya yo‘q.</p>
+  {% endif %}
+</section>
