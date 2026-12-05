@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moliya 2.0</title>
+  {% if telegram_enabled %}
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  {% endif %}
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; padding: 24px; background: #f5f8f6; color: #16392d; font-family: system-ui, sans-serif }
+    main { max-width: 390px; margin: 12vh auto 0; background: white; padding: 24px; border: 1px solid #e0ebe4; border-radius: 16px }
+    h1 { margin: 0 0 12px }
+    p { margin-bottom: 0; line-height: 1.5 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Moliya 2.0</h1>
+    {% if telegram_enabled %}
+    <p id="status" role="status">Telegram orqali kirilmoqda…</p>
+    <noscript>Ilovani ochish uchun JavaScript kerak.</noscript>
+    <script>
+      async function openMoliya() {
+        const status = document.getElementById('status');
+        const app = window.Telegram?.WebApp;
+        app?.ready();
+        app?.expand();
+
+        if (!app?.initData) {
+          status.textContent = 'Moliya 2.0’ni Telegram botining menyusidan oching.';
+          return;
+        }
+
+        try {
+          const response = await fetch('/telegram/session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ init_data: app.initData })
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            status.textContent = typeof result.detail === 'string'
+              ? result.detail : 'Kirish amalga oshmadi. Ilovani qayta oching.';
+            return;
+          }
+          window.location.replace(result.next);
+        } catch {
+          status.textContent = 'Serverga ulanib bo‘lmadi. Ilovani qayta oching.';
+        }
+      }
+      openMoliya();
+    </script>
+    {% else %}
+    <p>Telegram orqali kirish hali sozlanmagan.</p>
+    {% endif %}
+  </main>
+</body>
+</html>
