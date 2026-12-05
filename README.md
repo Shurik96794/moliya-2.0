@@ -46,3 +46,21 @@ Login: `ADMIN_USERNAME` (standart `admin`); parol: `.env` da o'zingiz belgilagan
 - `.env`, `*.db`, `backups/` Git'ga tushmaydi. Shaxsiy ma'lumotlarni repozitoriyga yuklamang.
 - Docker named volume (`moliya_data`) ma'lumotlarni saqlaydi; uni o'chirmang. Rejali zaxira nusxalari hozircha alohida sozlanishi kerak.
 - Ilovani internetga ochishdan oldin xavfsizlik auditi, CSRF himoyasi, doimiy HTTPS, backup va qayta tiklash testi kerak.
+
+## Telegram Mini App (iPhone)
+
+1. Telegramdagi BotFather orqali shaxsiy bot yarating. Serverdagi `.env` fayliga
+   `TELEGRAM_BOT_TOKEN` va moliya bazasiga kirishi kerak bo‘lgan egasining raqamli
+   `TELEGRAM_OWNER_ID` qiymatini yozing. Bot tokenini maxfiy saqlang.
+2. HTTPS sozlangan manzilga dastur yangilanishini joylang. `.env` faylida
+   `COOKIE_SECURE=true` qilib, xizmatni `docker compose up -d --build` bilan
+   yangilang.
+3. BotFather orqali botning menyu tugmasi nomini **Moliya** qilib, URL sifatida
+   `https://sizning-domeningiz/telegram` manzilini kiriting.
+4. iPhone’da bot suhbatini oching va **Moliya** tugmasini bosing. Birinchi
+   foydalanishda hamyon yarating, so‘ng **Kirim qo‘shish** yoki **Chiqim qo‘shish**
+   tugmasini tanlang.
+
+Telegram kirishida server bot imzosini, so‘rov vaqtini va egasining Telegram
+ID raqamini tekshiradi. Mini App veb-versiya bilan bir xil hamyon va
+tranzaksiyalar bazasidan foydalanadi.

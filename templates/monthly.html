@@ -1,8 +1,13 @@
+{% if summaries %}
+<div class="quick-actions">
+  <a href="/entries?kind=income">Kirim qo‘shish</a>
+  <a href="/entries?kind=expense">Chiqim qo‘shish</a>
+</div>
+{% endif %}
 <section class="panel">
   <form class="report-form" method="get" action="/monthly">
     <label>Hisobot oyi <input type="month" name="month" value="{{ month }}" required></label>
     <button>Ko‘rish</button>
-    <a href="/entries">Tranzaksiya kiritish</a>
   </form>
 </section>
 

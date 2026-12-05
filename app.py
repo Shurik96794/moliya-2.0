@@ -1,11 +1,15 @@
-import os,hmac
+import hmac
+import json
+import os
+import time
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 from datetime import date,datetime
 from decimal import Decimal,InvalidOperation
-from urllib.parse import quote
-from fastapi import FastAPI,Request,Form
+from urllib.parse import parse_qsl, quote
+from fastapi import FastAPI,Request,Form,HTTPException
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine,String,Integer,ForeignKey,Date,select
@@ -31,6 +35,14 @@ CASH_OUT_KINDS = ("expense", "lend", "repaid_out")
 secret=os.getenv("SESSION_SECRET","")
 password=os.getenv("ADMIN_PASSWORD","")
 username=os.getenv("ADMIN_USERNAME","admin")
+telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+telegram_owner_id = os.getenv("TELEGRAM_OWNER_ID", "").strip()
+telegram_enabled = bool(
+    telegram_token and telegram_owner_id.isascii() and telegram_owner_id.isdecimal()
+    and int(telegram_owner_id) > 0
+)
+telegram_cookie_lifetime = 8 * 60 * 60
+
 if len(secret)<24 or len(password)<12 or password.startswith("REPLACE"):
     raise RuntimeError("Set strong SESSION_SECRET and ADMIN_PASSWORD in .env")
 url=os.getenv("DATABASE_URL","sqlite:///./moliya.db")
@@ -81,7 +93,76 @@ def amount(x):
     except (InvalidOperation,ValueError):raise ValueError("Noto‘g‘ri summa")
 def go(path="/",notice=""):
     return RedirectResponse(path+("?notice="+quote(notice) if notice else ""),status_code=303)
-def auth(r):return r.session.get("user")==username
+def auth(r):
+    if r.session.get("user") != username:
+        return False
+    if "telegram_owner_id" not in r.session:
+        return True
+    return (
+        telegram_enabled
+        and r.session["telegram_owner_id"] == telegram_owner_id
+        and time.time() < r.session.get("telegram_expires_at", 0)
+    )
+
+
+class TelegramLogin(BaseModel):
+    init_data: str = Field(min_length=1, max_length=8192)
+
+
+def telegram_user_id(init_data: str) -> int | None:
+    try:
+        pairs = parse_qsl(
+            init_data, keep_blank_values=True, strict_parsing=True,
+            encoding="utf-8", errors="strict", max_num_fields=32,
+        )
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            return None
+        signature = fields.pop("hash", "")
+        if len(signature) != 64 or not signature.isascii():
+            return None
+        data = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+        signing_key = hmac.digest(b"WebAppData", telegram_token.encode(), "sha256")
+        expected = hmac.digest(signing_key, data.encode(), "sha256").hex()
+        if not hmac.compare_digest(signature, expected):
+            return None
+        age = time.time() - int(fields["auth_date"])
+        if not -30 <= age <= 300:
+            return None
+        user = json.loads(fields["user"])
+        if isinstance(user, dict) and type(user.get("id")) is int:
+            return user["id"]
+    except (KeyError, ValueError, RecursionError):
+        pass
+    return None
+
+
+@app.get("/telegram")
+def telegram_page(r: Request):
+    return tpl.TemplateResponse(
+        r, "telegram.html", {"telegram_enabled": telegram_enabled},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/telegram/session")
+def telegram_login(r: Request, payload: TelegramLogin):
+    if not telegram_enabled:
+        raise HTTPException(503, detail="Telegram orqali kirish hali sozlanmagan.")
+    if r.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, detail="So‘rov formati xato.")
+    user_id = telegram_user_id(payload.init_data)
+    if user_id is None or user_id != int(telegram_owner_id):
+        raise HTTPException(
+            403, detail="Kirish tasdiqlanmadi. Ilovani bot menyusidan qayta oching."
+        )
+    r.session.clear()
+    r.session.update(
+        user=username, telegram_owner_id=telegram_owner_id,
+        telegram_expires_at=int(time.time()) + telegram_cookie_lifetime,
+    )
+    return {"next": "/monthly"}
+
 def render(r,page,**data):return tpl.TemplateResponse(r,"index.html",dict(page=page,auth=auth(r),notice=r.query_params.get("notice"),today=local_today(),entry_labels=ENTRY_LABELS,**data))
 def state(s):
     ws=s.scalars(select(Wallet).order_by(Wallet.id)).all()
@@ -189,10 +270,15 @@ def wallet_add(r:Request,name:str=Form(...),currency:str=Form(...),opening:str=F
     with Session(engine) as s:s.add(Wallet(name=name.strip()[:100],currency=currency,opening=v));s.commit()
     return go("/wallets","Hamyon yaratildi")
 @app.get("/entries")
-def entries_page(r:Request):
+def entries_page(r:Request, kind: str = "income"):
     if not auth(r):return go("/login")
     with Session(engine) as s:
-        ws,es,b=state(s);return render(r,"entries",wallets=ws,entries=es,balances=b,walletmap={w.id:w for w in ws})
+        ws, es, b = state(s)
+        selected_kind = kind if kind in ("income", "expense", "transfer") else "income"
+        return render(
+            r, "entries", wallets=ws, entries=es, balances=b,
+            walletmap={w.id: w for w in ws}, selected_kind=selected_kind,
+        )
 @app.post("/entries")
 def entry_add(r:Request,kind:str=Form(...),wallet_id:int=Form(...),other_id:int|None=Form(None),summa:str=Form(...),category:str=Form("Boshqa"),note:str=Form(""),day:date=Form(...)):
     if not auth(r):return go("/login")
@@ -204,7 +290,8 @@ def entry_add(r:Request,kind:str=Form(...),wallet_id:int=Form(...),other_id:int|
         if kind=="transfer" and (other_id not in wm or other_id==wallet_id or wm[wallet_id].currency!=wm[other_id].currency):return go("/entries","Transfer valyutasi mos emas")
         if kind!="income" and b[wallet_id]<v:return go("/entries","Hamyonda mablag‘ yetarli emas")
         s.add(Entry(wallet_id=wallet_id,other_id=other_id if kind=="transfer" else None,kind=kind,amount=v,category=category[:80],note=note[:300],day=day));s.commit()
-    return go("/entries","Operatsiya saqlandi")
+    destination = "/monthly" if "telegram_owner_id" in r.session else "/entries"
+    return go(destination, "Operatsiya saqlandi")
 @app.get("/loans")
 def loan_page(r:Request):
     if not auth(r):return go("/login")
