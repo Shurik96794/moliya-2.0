@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: shukurjon-moliya
+    runtime: docker
+    branch: telegram-mini-app
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8001"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_OWNER_ID
+        sync: false

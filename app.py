@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine,String,Integer,ForeignKey,Date,select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase,Mapped,mapped_column,Session
 
 def local_today():
@@ -45,8 +46,14 @@ telegram_cookie_lifetime = 8 * 60 * 60
 
 if len(secret)<24 or len(password)<12 or password.startswith("REPLACE"):
     raise RuntimeError("Set strong SESSION_SECRET and ADMIN_PASSWORD in .env")
-url=os.getenv("DATABASE_URL","sqlite:///./moliya.db")
-engine=create_engine(url,connect_args={"check_same_thread":False} if url.startswith("sqlite") else {},pool_pre_ping=True)
+url = make_url(os.getenv("DATABASE_URL", "sqlite:///./moliya.db"))
+if url.drivername in ("postgres", "postgresql"):
+    url = url.set(drivername="postgresql+psycopg")
+engine = create_engine(
+    url,
+    connect_args={"check_same_thread": False} if url.get_backend_name() == "sqlite" else {},
+    pool_pre_ping=True,
+)
 class Base(DeclarativeBase):pass
 class Wallet(Base):
     __tablename__="wallets"
